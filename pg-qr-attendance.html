@@ -1,0 +1,393 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <title>PG QR Meal Attendance (Local)</title>
+
+  <!-- Libraries: html5-qrcode for scanning, qrcodejs for generation -->
+  <script src="https://unpkg.com/html5-qrcode@2.3.9/minified/html5-qrcode.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+
+  <style>
+    body{font-family:system-ui,Segoe UI,Roboto,Arial;margin:12px;background:#f7f9fc;color:#111}
+    h1{font-size:20px;margin:6px 0}
+    .card{background:white;padding:12px;border-radius:10px;box-shadow:0 1px 6px rgba(0,0,0,0.08);margin-bottom:12px}
+    label{display:block;margin:6px 0;font-weight:600}
+    .row{display:flex;gap:8px;flex-wrap:wrap}
+    .col{flex:1 1 240px;min-width:220px}
+    button{padding:8px 10px;border-radius:8px;border:0;background:#0b74ff;color:white;cursor:pointer}
+    button.ghost{background:#eee;color:#111}
+    .qr-grid{display:flex;gap:10px;flex-wrap:wrap}
+    .qr-item{width:140px;text-align:center;padding:8px;background:#fff;border-radius:8px}
+    table{width:100%;border-collapse:collapse;margin-top:8px}
+    th,td{border:1px solid #e6eaf2;padding:6px;text-align:center;font-size:13px}
+    .badge{display:inline-block;padding:4px 8px;border-radius:999px;background:#e8f5e9;color:#1b5e20;font-weight:600}
+    .badgeneg{background:#ffebee;color:#b71c1c}
+    .controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    .select{padding:8px;border-radius:8px;border:1px solid #ddd}
+    .small{font-size:12px;color:#666}
+    .success{background:#e8f5e9;color:#1b5e20;padding:6px;border-radius:6px}
+    .error{background:#ffebee;color:#b71c1c;padding:6px;border-radius:6px}
+  </style>
+</head>
+<body>
+  <h1>PG QR Meal Attendance (Local)</h1>
+
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <div>
+        <div class="small">Members (edit the list below then click Save Members)</div>
+        <textarea id="membersInput" rows="3" style="width:320px;padding:8px;border-radius:6px;border:1px solid #ddd">Subrat
+Mahendra
+Nima
+Abhinas
+Bikash</textarea>
+        <div style="margin-top:8px">
+          <button id="saveMembersBtn">Save Members</button>
+          <button id="genQRCodesBtn" class="ghost">Generate QR Codes</button>
+        </div>
+      </div>
+
+      <div style="width:360px">
+        <div class="small">Select Month</div>
+        <select id="monthSelect" class="select" style="width:100%;margin-bottom:8px"></select>
+
+        <div class="controls">
+          <div>
+            <div class="small">Pick meal type (manual)</div>
+            <select id="mealSelect" class="select">
+              <option value="day">Day (Lunch)</option>
+              <option value="night">Night (Dinner)</option>
+            </select>
+          </div>
+
+          <div>
+            <div class="small">Today (date)</div>
+            <input id="datePicker" type="date" class="select"/>
+          </div>
+
+          <div style="align-self:flex-end">
+            <button id="startScanner">Start Scanner</button>
+            <button id="stopScanner" class="ghost">Stop</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap">
+      <div>
+        <div class="small">Scanner (scan a member QR after selecting meal & date)</div>
+        <div id="scanner" style="width:320px;height:240px;background:#000;border-radius:8px;overflow:hidden;margin-top:6px"></div>
+      </div>
+
+      <div style="flex:1;min-width:260px">
+        <div class="small">Quick manual mark (if you don't want to scan)</div>
+        <div id="manualList"></div>
+        <div style="margin-top:8px">
+          <button id="exportCsvBtn" class="ghost">Export CSV (current month)</button>
+          <button id="clearMonthBtn" class="ghost">Clear Month Data</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;align-items:center;justify-content:space-between">
+      <div><b>Monthly Summary</b><div class="small">Rows = members, columns = days (D/N)</div></div>
+      <div id="statusArea"></div>
+    </div>
+
+    <div id="summaryArea" style="overflow:auto;margin-top:8px"></div>
+  </div>
+
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <div>
+        <b>QR Codes (print or show on phone)</b>
+        <div class="small">Each QR encodes: PG|Name</div>
+      </div>
+      <div>
+        <button id="printQRCodesBtn" class="ghost">Print QRs</button>
+      </div>
+    </div>
+    <div id="qrGrid" class="qr-grid" style="margin-top:8px"></div>
+  </div>
+
+<script>
+/* ====== Data model in localStorage ======
+localStorage key: pg_attendance_v1
+structure:
+{
+  members: ["Subrat","Mahendra",...],
+  data: {
+    "October-2025": {
+      "2025-10-21": {
+         "Subrat": {day: "✅", night: ""},
+         "Mahendra": {day:"", night:"✅"}
+      },
+      ...
+    },
+    ...
+  }
+}
+======================================== */
+
+const STORAGE_KEY = 'pg_attendance_v1';
+const DEFAULT_MEMBERS = ["Subrat","Mahendra","Nima","Abhinas","Bikash"];
+let html5QrScanner = null;
+
+function loadState(){
+  const raw = localStorage.getItem(STORAGE_KEY);
+  if(!raw) return {members: DEFAULT_MEMBERS.slice(), data:{}};
+  try { return JSON.parse(raw); } catch(e){ return {members: DEFAULT_MEMBERS.slice(), data:{}}; }
+}
+function saveState(st){ localStorage.setItem(STORAGE_KEY, JSON.stringify(st)); }
+
+function monthKeyFromDate(dateObj){
+  return dateObj.toLocaleString('en-US', { month: 'long', year: 'numeric' }); // e.g., October 2025
+}
+function isoDateStr(dateObj){
+  // returns YYYY-MM-DD
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth()+1).padStart(2,'0');
+  const d = String(dateObj.getDate()).padStart(2,'0');
+  return `${y}-${m}-${d}`;
+}
+
+function ensureMonthExists(state, monthKey){
+  if(!state.data) state.data = {};
+  if(!state.data[monthKey]) state.data[monthKey] = {};
+}
+
+function markAttendance(dateISO, monthKey, name, mealType, symbol){
+  const state = loadState();
+  ensureMonthExists(state, monthKey);
+  if(!state.data[monthKey][dateISO]) state.data[monthKey][dateISO] = {};
+  if(!state.data[monthKey][dateISO][name]) state.data[monthKey][dateISO][name] = {day:"", night:""};
+  state.data[monthKey][dateISO][name][mealType] = symbol;
+  saveState(state);
+  updateSummaryUI();
+  flashStatus('Saved', 'success');
+}
+
+/* ===== UI Init ===== */
+function init(){
+  const state = loadState();
+  document.getElementById('membersInput').value = state.members.join('\n');
+  populateMonthSelect();
+  document.getElementById('datePicker').value = isoDateStr(new Date());
+  bindButtons();
+  updateManualList();
+  updateSummaryUI();
+  generateQRCodes();
+}
+
+function bindButtons(){
+  document.getElementById('saveMembersBtn').onclick = () => {
+    const text = document.getElementById('membersInput').value;
+    const members = text.split('\n').map(s=>s.trim()).filter(Boolean);
+    if(members.length === 0){ alert('Add at least one member'); return; }
+    const state = loadState(); state.members = members; saveState(state);
+    updateManualList(); generateQRCodes(); updateSummaryUI();
+    flashStatus('Members saved', 'success');
+  };
+
+  document.getElementById('genQRCodesBtn').onclick = ()=>{ generateQRCodes(); };
+
+  document.getElementById('startScanner').onclick = startScanner;
+  document.getElementById('stopScanner').onclick = stopScanner;
+
+  document.getElementById('exportCsvBtn').onclick = exportCsv;
+  document.getElementById('clearMonthBtn').onclick = () => {
+    if(!confirm('Clear all attendance data for this month?')) return;
+    const monthK = document.getElementById('monthSelect').value;
+    const state = loadState(); if(state.data && state.data[monthK]) delete state.data[monthK]; saveState(state);
+    updateSummaryUI(); flashStatus('Month cleared', 'success');
+  };
+  document.getElementById('printQRCodesBtn').onclick = () => {
+    window.print();
+  };
+
+  document.getElementById('monthSelect').onchange = updateSummaryUI;
+  document.getElementById('mealSelect').onchange = ()=>{};
+}
+
+function populateMonthSelect(){
+  const sel = document.getElementById('monthSelect');
+  sel.innerHTML = '';
+  // show current month +/- 6 months
+  const now = new Date();
+  for(let i=-6;i<=6;i++){
+    const d = new Date(now.getFullYear(), now.getMonth()+i, 1);
+    const key = monthKeyFromDate(d);
+    const opt = document.createElement('option'); opt.value = key; opt.textContent = key;
+    if(i===0) opt.selected = true;
+    sel.appendChild(opt);
+  }
+}
+
+function updateManualList(){
+  const state = loadState();
+  const div = document.getElementById('manualList'); div.innerHTML = '';
+  state.members.forEach(name=>{
+    const btnDay = document.createElement('button'); btnDay.textContent='Day ✅'; btnDay.onclick=()=>{
+      const dateISO = document.getElementById('datePicker').value;
+      const monthK = document.getElementById('monthSelect').value;
+      markAttendance(dateISO, monthK, name, 'day', '✅');
+    };
+    const btnNight = document.createElement('button'); btnNight.textContent='Night ✅'; btnNight.onclick=()=>{
+      const dateISO = document.getElementById('datePicker').value;
+      const monthK = document.getElementById('monthSelect').value;
+      markAttendance(dateISO, monthK, name, 'night', '✅');
+    };
+    const wrap = document.createElement('div'); wrap.style.margin='6px 0';
+    wrap.appendChild(document.createTextNode(name + ' '));
+    wrap.appendChild(btnDay); wrap.appendChild(document.createTextNode(' ')); wrap.appendChild(btnNight);
+    div.appendChild(wrap);
+  });
+}
+
+/* ===== QR code generation ===== */
+function generateQRCodes(){
+  const grid = document.getElementById('qrGrid'); grid.innerHTML = '';
+  const state = loadState();
+  state.members.forEach(name=>{
+    const item = document.createElement('div'); item.className='qr-item';
+    const container = document.createElement('div'); container.style.margin='auto';
+    new QRCode(container, {text:`PG|${name}`, width:120, height:120, correctLevel: QRCode.CorrectLevel.H});
+    const lbl = document.createElement('div'); lbl.style.marginTop='6px'; lbl.textContent = name;
+    item.appendChild(container); item.appendChild(lbl);
+    grid.appendChild(item);
+  });
+}
+
+/* ===== Scanning ===== */
+function startScanner(){
+  const scannerDiv = document.getElementById('scanner');
+  if(html5QrScanner) return;
+  const config = { fps: 10, qrbox: {width:250,height:250}, rememberLastUsedCamera: true };
+  html5QrScanner = new Html5Qrcode("scanner");
+  Html5Qrcode.getCameras().then(cameras=>{
+    const camId = (cameras && cameras.length)? cameras[0].id : null;
+    html5QrScanner.start(camId, config, qrCodeMessage => {
+      onQrScanned(qrCodeMessage);
+    }, errorMessage => {
+      /* ignore scan errors */
+    }).catch(err => {
+      flashStatus('Camera error: '+err, 'error');
+    });
+  }).catch(err => flashStatus('Camera access error: '+err,'error'));
+  flashStatus('Scanner started', 'success');
+}
+function stopScanner(){
+  if(!html5QrScanner) return;
+  html5QrScanner.stop().then(() => {
+    html5QrScanner.clear(); html5QrScanner = null;
+    flashStatus('Scanner stopped','success');
+  }).catch(e=>flashStatus('Stop error: '+e,'error'));
+}
+
+function onQrScanned(text){
+  // expected format: PG|Name
+  const mealType = document.getElementById('mealSelect').value;
+  const dateISO = document.getElementById('datePicker').value;
+  const monthK = document.getElementById('monthSelect').value;
+  let name = null;
+  if(text.startsWith('PG|')) name = text.split('|')[1];
+  else {
+    // try json parse
+    try { const j = JSON.parse(text); if(j.name) name = j.name; } catch(e){}
+  }
+  if(!name){
+    flashStatus('Invalid QR: '+text,'error'); return;
+  }
+  // save ✅
+  markAttendance(dateISO, monthK, name, mealType, '✅');
+  flashStatus(`${name} marked ${mealType} on ${dateISO}`,'success');
+}
+
+/* ===== Summary UI ===== */
+function updateSummaryUI(){
+  const state = loadState();
+  const monthK = document.getElementById('monthSelect').value;
+  const container = document.getElementById('summaryArea'); container.innerHTML = '';
+  const members = state.members;
+  // build days of month header
+  const sampleDate = new Date();
+  const parts = monthK.split(' ');
+  const monthName = parts[0];
+  const year = parseInt(parts[1]);
+  const monthIndex = new Date(Date.parse(monthName +" 1, 2017")).getMonth();
+  const daysInMonth = new Date(year, monthIndex+1, 0).getDate();
+
+  // table header
+  const table = document.createElement('table');
+  const thead = document.createElement('thead');
+  const headRow = document.createElement('tr');
+  headRow.appendChild(th('Name'));
+  for(let d=1; d<=daysInMonth; d++){
+    headRow.appendChild(th(d));
+  }
+  thead.appendChild(headRow); table.appendChild(thead);
+
+  // body
+  const tbody = document.createElement('tbody');
+  for(const name of members){
+    const tr = document.createElement('tr');
+    tr.appendChild(td(name));
+    for(let d=1; d<=daysInMonth; d++){
+      const dateISO = `${year}-${String(monthIndex+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+      const cell = document.createElement('td');
+      const rec = (state.data && state.data[monthK] && state.data[monthK][dateISO] && state.data[monthK][dateISO][name]) || {day:'', night:''};
+      const dayMark = rec.day || '';
+      const nightMark = rec.night || '';
+      cell.innerHTML = `<div><span style="display:inline-block;width:40px">${dayMark||'—'}</span><span style="display:inline-block;width:40px">${nightMark||'—'}</span></div>`;
+      tr.appendChild(cell);
+    }
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  container.appendChild(table);
+}
+
+/* ===== Utils ===== */
+function th(txt){ const e=document.createElement('th'); e.innerText=txt; return e; }
+function td(txt){ const e=document.createElement('td'); e.innerText=txt; return e; }
+
+function flashStatus(msg, type){
+  const area = document.getElementById('statusArea');
+  area.innerHTML = `<div class="${type==='success'?'success':'error'}">${msg}</div>`;
+  setTimeout(()=>{ area.innerHTML=''; }, 2200);
+}
+
+/* ===== Export CSV ===== */
+function exportCsv(){
+  const state = loadState();
+  const monthK = document.getElementById('monthSelect').value;
+  const rows = [];
+  rows.push(['Date','Name','Day','Night']);
+  if(state.data && state.data[monthK]){
+    const dates = Object.keys(state.data[monthK]).sort();
+    for(const date of dates){
+      const recs = state.data[monthK][date];
+      for(const name of (state.members||[])){
+        const r = recs[name] || {day:'', night:''};
+        rows.push([date, name, r.day || '', r.night || '']);
+      }
+    }
+  }
+  if(rows.length===1){ alert('No data to export for this month'); return; }
+  const csv = rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n');
+  const blob = new Blob([csv], {type:'text/csv'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href=url; a.download = `${monthK.replace(/ /g,'_')}_attendance.csv`; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+}
+
+/* ===== Init on load ===== */
+window.addEventListener('load', init);
+</script>
+</body>
+</html>
